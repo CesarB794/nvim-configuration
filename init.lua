@@ -134,6 +134,7 @@ end
 -- Opciones básicas (equivalente a tu init.vim)
 -- ---------------------------------------------------------------------------
 vim.opt.number = true
+vim.opt.numberwidth = 2                 -- columna de números compacta (default 4)
 vim.opt.hidden = true
 vim.opt.backup = false
 vim.opt.writebackup = false
@@ -150,6 +151,25 @@ vim.opt.foldenable = false              -- no plegar todo al abrir (mismo efecto
 
 vim.cmd('syntax enable')
 vim.cmd('colorscheme spacecamp')
+
+-- ---------------------------------------------------------------------------
+-- Columna de números: más contraste gutter/fondo vs dígitos.
+-- spacecamp usa #6B6B6B sobre #262626; aquí los dígitos suben a #B0B0B0
+-- (y la línea del cursor a blanco en negrita). Se reaplica tras cada
+-- :colorscheme para que ningún tema lo pise.
+-- ---------------------------------------------------------------------------
+local function style_gutter()
+  vim.api.nvim_set_hl(0, 'LineNr', { fg = '#B0B0B0', bg = '#262626' })
+  vim.api.nvim_set_hl(0, 'LineNrAbove', { link = 'LineNr' })
+  vim.api.nvim_set_hl(0, 'LineNrBelow', { link = 'LineNr' })
+  vim.api.nvim_set_hl(0, 'CursorLineNr', { fg = '#FFFFFF', bg = '#3E3D32', bold = true })
+  vim.api.nvim_set_hl(0, 'SignColumn', { fg = '#B0B0B0', bg = '#262626' })
+end
+style_gutter()
+vim.api.nvim_create_autocmd('ColorScheme', {
+  group = vim.api.nvim_create_augroup('gutter-contrast', { clear = true }),
+  callback = style_gutter,
+})
 
 -- Config de auto-pairs que tenías
 vim.g.AutoPairs = { ['('] = ')', ['['] = ']', ['{'] = '}', ["'"] = "'", ['"'] = '"', ['```'] = '```', ['`'] = '`' }
