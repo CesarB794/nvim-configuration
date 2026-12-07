@@ -175,7 +175,8 @@ Reapplied after every `:colorscheme` through the `ColorScheme` autocommand (grou
 | `<space>t` | `terminal_toggle()` | Toggle terminal (bottom split, ~30% height) |
 | `<space>tt` | `terminal_destroy()` | Close all terminal buffers |
 | `<space>pp` | `python_run_file()` | Save and run the current Python file in a terminal |
-| `<space>w` | `explorer_toggle()` | Toggle netrw explorer (left split, 38 columns) |
+| `<space>w` | `explorer_toggle()` | Toggle netrw explorer (left split, 38 columns). `<CR>` on a file opens it in a new vertical split next to the current file (50/50), keeping netrw open; the 3rd file opens in a horizontal split below the two upper ones; `<CR>` on a directory navigates inside netrw |
+| — | netrw full-screen | If netrw was opened occupying all of Neovim, it shrinks to 20% and the remaining 80% is shared proportionally among the open file windows |
 | `ga` | `<Plug>(EasyAlign)` | Align text (also in visual mode) |
 
 ### Insert mode

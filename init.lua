@@ -369,19 +369,203 @@ vim.api.nvim_create_autocmd('TermClose', {
 -- ---------------------------------------------------------------------------
 -- Explorador de archivos (antes coc-explorer <space>w → netrw nativo)
 -- Abre/cierra un split IZQUIERDO con netrw (toggle); el código queda siempre
--- a la derecha. Enter abre el archivo en la ventana del editor sin cerrar el
--- explorador (netrw_browse_split=4 → "ventana anterior").
+-- a la derecha.
+--
+-- Enter sobre un archivo: netrw NO se cierra y NO reemplaza el archivo actual.
+-- En su lugar se divide la ventana del editor en dos mitades verticales y el
+-- archivo elegido se abre en la nueva ventana (queda mitad y mitad):
+--
+--   ┌──────────┬───────────────┬───────────────┐
+--   │          │  archivo actual│  archivo nuevo│
+--   │  netrw   ├───────────────┴───────────────┤
+--   │          │         tercer archivo        │
+--   └──────────┴───────────────────────────────┘
+--
+-- Si netrw se abrió ocupando todo Neovim (sin editor previo), el panel se
+-- reduce al 20% del ancho y el 80% restante se reparte entre los archivos
+-- (proporcionalmente a cuántos haya abiertos).
+-- Las carpetas se navegan normalmente dentro del panel de netrw.
 -- NERDTree sigue disponible con :NERDTreeToggle.
 -- ---------------------------------------------------------------------------
--- Enter sobre un archivo → se abre en la ventana previa (el editor),
--- y la lista de archivos permanece en el explorador:
-vim.g.netrw_browse_split = 4
+-- browse_split=0 → netrw respeta g:netrw_chgwin, que fijamos en el mapeo de
+-- <CR> de abajo (con 4 abría en la ventana anterior, sobrescribiendo el buffer).
+vim.g.netrw_browse_split = 0
+
+-- true cuando netrw se abrió ocupando toda la ventana (sin editor previo):
+-- en ese caso el panel se reduce al 20% y el resto se reparte entre archivos.
+local netrw_full_mode = false
+local netrw_width_saved = 38
+
+local function netrw_is_open(win)
+  return vim.bo[vim.api.nvim_win_get_buf(win)].filetype == 'netrw'
+end
+
+-- Buffer temporal de Neovim al arrancar sin archivo: no cuenta como editor.
+local function is_scratch(buf)
+  return vim.api.nvim_buf_get_name(buf) == ''
+    and not vim.bo[buf].modified
+    and vim.api.nvim_buf_line_count(buf) == 1
+    and (vim.fn.getbufline(buf, 1)[1] or '') == ''
+end
+
+local function other_windows(netrw_win)
+  local files, scratch = {}, {}
+  for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+    if win ~= netrw_win and not netrw_is_open(win) then
+      local buf = vim.api.nvim_win_get_buf(win)
+      if vim.bo[buf].buftype == '' and not is_scratch(buf) then
+        files[#files + 1] = win
+      elseif is_scratch(buf) then
+        scratch[#scratch + 1] = win
+      end
+    end
+  end
+  return files, scratch
+end
+
+-- Ventana del editor donde estamos trabajando: la ventana alternativa ('#')
+-- si no es netrw; si no, la última con un buffer de archivo normal.
+local function editor_win(netrw_win, files)
+  local alt = vim.fn.winnr('#')
+  if alt and alt > 0 then
+    local id = vim.fn.win_getid(alt)
+    local buf = vim.api.nvim_win_get_buf(id)
+    if id ~= netrw_win and not netrw_is_open(id) and not is_scratch(buf) then return id end
+  end
+  return files[#files]
+end
+
+local function netrw_open_in_split()
+  local netrw_win = vim.api.nvim_get_current_win()
+  local entry = vim.fn.getline('.')
+  local files, scratch = other_windows(netrw_win)
+  if #files == 0 and #scratch == 0 then netrw_full_mode = true end
+  netrw_width_saved = vim.api.nvim_win_get_width(netrw_win)
+
+  -- Directorios, '../' y el banner: navegación normal, sin crear splits.
+  if entry == '' or entry:match('^"') or entry:match('/$') or entry == '..' then
+    vim.g.netrw_chgwin = -1
+
+  elseif #files >= 2 then
+    -- Tercer archivo en adelante: reconstruimos el árbol de ventanas para
+    -- dejar hasta 2 archivos arriba y el nuevo abajo, con netrw a la izquierda
+    -- ocupando toda la altura (un :split normal desde el 2º archivo sólo
+    -- dividiría ese archivo, no toda la fila).
+    local by_row, row_nums = {}, {}
+    for _, win in ipairs(files) do
+      local row = vim.api.nvim_win_get_position(win)[1]
+      if not by_row[row] then by_row[row] = {}; row_nums[#row_nums + 1] = row end
+      by_row[row][#by_row[row] + 1] = vim.api.nvim_win_get_buf(win)
+    end
+    table.sort(row_nums)
+
+    local top_bufs, bottom_bufs = {}, {}
+    if row_nums[1] then
+      local first = by_row[row_nums[1]]
+      for i = math.max(1, #first - 1), #first do top_bufs[#top_bufs + 1] = first[i] end
+    end
+    if row_nums[2] then
+      local last = by_row[row_nums[#row_nums]]
+      bottom_bufs[1] = last[#last]
+    end
+
+    for _, win in ipairs(files) do vim.api.nvim_win_close(win, true) end
+
+    vim.api.nvim_set_current_win(netrw_win)
+    vim.cmd('rightbelow vsplit')               -- columna derecha, toda la altura
+    local top_win = vim.api.nvim_get_current_win()
+    vim.cmd('rightbelow split')                -- fila de arriba / fila de abajo
+    local bottom_win = vim.api.nvim_get_current_win()
+
+    vim.api.nvim_set_current_win(top_win)
+    if top_bufs[1] then vim.api.nvim_win_set_buf(top_win, top_bufs[1]) end
+    if top_bufs[2] then
+      vim.cmd('rightbelow vsplit')
+      vim.api.nvim_win_set_buf(vim.api.nvim_get_current_win(), top_bufs[2])
+    end
+
+    vim.api.nvim_set_current_win(bottom_win)
+    if bottom_bufs[1] then
+      vim.api.nvim_win_set_buf(bottom_win, bottom_bufs[1])
+      vim.cmd('rightbelow vsplit')
+    end
+    vim.g.netrw_chgwin = vim.api.nvim_win_get_number(vim.api.nvim_get_current_win())
+    vim.api.nvim_set_current_win(netrw_win)
+
+  else
+    local target = editor_win(netrw_win, files)
+    if target then
+      -- Primer/segundo archivo: dividir la ventana del editor en dos columnas.
+      vim.api.nvim_set_current_win(target)
+      vim.cmd('rightbelow vsplit')
+      vim.g.netrw_chgwin = vim.api.nvim_win_get_number(vim.api.nvim_get_current_win())
+    elseif scratch[1] then
+      -- Ventana vacía del arranque: reutilizarla en vez de crear otro split.
+      vim.g.netrw_chgwin = vim.api.nvim_win_get_number(scratch[1])
+    else
+      -- netrw ocupaba todo: dividir el propio panel para no perderlo.
+      vim.cmd('rightbelow vsplit')
+      vim.g.netrw_chgwin = vim.api.nvim_win_get_number(vim.api.nvim_get_current_win())
+    end
+    -- Volver a netrw: <Plug> lee el archivo bajo el cursor de esta ventana.
+    vim.api.nvim_set_current_win(netrw_win)
+  end
+end
+
+-- El mapeo de <CR> ejecuta primero esta función y, a continuación, la acción
+-- normal de netrw sobre el archivo bajo el cursor (sin feedkeys anidados).
+_G.NetrwPrepareSplit = netrw_open_in_split
+
+-- netrw llama a este hook justo después de editar el archivo: ajustamos el
+-- ancho del panel y repartimos el resto entre las ventanas de archivo, por filas.
+vim.g.Netrw_funcref = function()
+  local wins = vim.api.nvim_tabpage_list_wins(0)
+  local netrw_win, files = nil, {}
+  for _, win in ipairs(wins) do
+    if netrw_is_open(win) then
+      netrw_win = win
+    else
+      files[#files + 1] = win
+    end
+  end
+  if #files == 0 or not netrw_win then return end
+
+  vim.api.nvim_win_set_width(netrw_win, netrw_full_mode
+    and math.max(1, math.floor(vim.o.columns * 0.2))  -- 20% / 80%
+    or netrw_width_saved)                              -- ancho elegido (38 por defecto)
+  local netrw_width = vim.api.nvim_win_get_width(netrw_win)
+  local right_width = math.max(1, vim.o.columns - netrw_width - 1)
+
+  local by_row, row_nums = {}, {}
+  for _, win in ipairs(files) do
+    local row = vim.api.nvim_win_get_position(win)[1]
+    if not by_row[row] then by_row[row] = {}; row_nums[#row_nums + 1] = row end
+    by_row[row][#by_row[row] + 1] = win
+  end
+  for _, row in ipairs(row_nums) do
+    local group = by_row[row]
+    local each = math.max(1, math.floor((right_width - (#group - 1)) / #group))
+    for _, win in ipairs(group) do vim.api.nvim_win_set_width(win, each) end
+  end
+end
+
+vim.api.nvim_create_autocmd('FileType', {
+  pattern = 'netrw',
+  callback = function()
+    -- El RHS contiene <Plug>NetrwLocalBrowseCheck, así que el hasmapto() de
+    -- netrw no sobrescribe este <CR>. Con remap se encadena la acción nativa.
+    vim.keymap.set('n', '<CR>', ':lua NetrwPrepareSplit()<CR><Plug>NetrwLocalBrowseCheck', {
+      buffer = true, silent = true, remap = true,
+      desc = 'netrw: abrir archivo junto al editor',
+    })
+  end,
+})
 
 local function explorer_toggle()
+  netrw_full_mode = false
   -- Si ya hay un netrw abierto en algún split de esta pestaña, ciérralo
   for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
-    local b = vim.api.nvim_win_get_buf(win)
-    if vim.bo[b].filetype == 'netrw' then
+    if netrw_is_open(win) then
       vim.api.nvim_win_close(win, false)
       return
     end
@@ -390,9 +574,12 @@ local function explorer_toggle()
   vim.cmd('topleft vsplit')
   vim.api.nvim_win_set_width(0, 38)
   vim.cmd('Explore')
+  -- Que 'equalalways' (activo por defecto) no cambie el ancho del panel al
+  -- abrir archivos en splits: los dos archivos se reparten el resto al 50%.
+  vim.wo.winfixwidth = true
 end
 
-vim.keymap.set('n', '<space>w', explorer_toggle, { desc = 'Explorador toggle (split derecho)' })
+vim.keymap.set('n', '<space>w', explorer_toggle, { desc = 'Explorador toggle (split izquierdo)' })
 
 -- ---------------------------------------------------------------------------
 -- Snippets nativos con friendly-snippets (sustituye a UltiSnips)
